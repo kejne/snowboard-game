@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Snowboard Game</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { overflow: hidden; background: #87CEEB; }
+        canvas { display: block; }
+        #hud {
+            position: fixed;
+            top: 10px;
+            left: 10px;
+            color: white;
+            font-family: monospace;
+            font-size: 14px;
+            text-shadow: 1px 1px 2px black;
+            pointer-events: none;
+        }
+        #controls {
+            position: fixed;
+            bottom: 10px;
+            left: 10px;
+            color: white;
+            font-family: monospace;
+            font-size: 12px;
+            text-shadow: 1px 1px 2px black;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+    <div id="hud">Speed: <span id="speed">0</span> km/h | Height: <span id="height">0</span>m</div>
+    <div id="controls">W/S: speed | A/D: turn | Space: jump</div>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script>
+        // Scene setup
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB);
+        scene.fog = new THREE.Fog(0x87CEEB, 50, 200);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        // Lighting
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+        const sunLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        sunLight.position.set(50, 100, 50);
+        sunLight.castShadow = true;
+        sunLight.shadow.mapSize.width = 2048;
+        sunLight.shadow.mapSize.height = 2048;
+        scene.add(sunLight);
+
+        // Snow ground - a long slope
+        const slopeLength = 500;
+        const slopeWidth = 100;
+        const slopeGeometry = new THREE.PlaneGeometry(slopeWidth, slopeLength, 20, 100);
+        // Tilt the slope
+        const positions = slopeGeometry.attributes.position;
+        for (let i = 0; i < positions.count; i++) {
+            const y = positions.getY(i);
+            positions.setZ(i, y * 0.3); // creates a downhill slope
+        }
+        slopeGeometry.computeVertexNormals();
+        const slopeMaterial = new THREE.MeshLambertMaterial({ color: 0xffffff });
+        const slope = new THREE.Mesh(slopeGeometry, slopeMaterial);
+        slope.rotation.x = -Math.PI / 2;
+        slope.position.z = -slopeLength / 2;
+        slope.receiveShadow = true;
+        scene.add(slope);
+
+        // Trees (simple cones) for scenery
+        function createTree(x, z) {
+            const treeGroup = new THREE.Group();
+            const trunkGeo = new THREE.CylinderGeometry(0.3, 0.4, 2, 8);
+            const trunkMat = new THREE.MeshLambertMaterial({ color: 0x8B4513 });
+            const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+            trunk.position.y = 1;
+            trunk.castShadow = true;
+            treeGroup.add(trunk);
+            
+            const leavesGeo = new THREE.ConeGeometry(1.5, 4, 8);
+            const leavesMat = new THREE.MeshLambertMaterial({ color: 0x2d5a2d });
+            const leaves = new THREE.Mesh(leavesGeo, leavesMat);
+            leaves.position.y = 4;
+            leaves.castShadow = true;
+            treeGroup.add(leaves);
+            
+            treeGroup.position.set(x, 0, z);
+            return treeGroup;
+        }
+        
+        for (let i = 0; i < 30; i++) {
+            const side = Math.random() > 0.5 ? 1 : -1;
+            const x = side * (slopeWidth / 2 + Math.random() * 20 + 5);
+            const z = -Math.random() * slopeLength;
+            scene.add(createTree(x, z));
+        }
+
+        // Player character (Roblox-style blocky character on snowboard)
+        const player = new THREE.Group();
+        
+        // Snowboard
+        const boardGeo = new THREE.BoxGeometry(0.4, 0.1, 1.8);
+        const boardMat = new THREE.MeshLambertMaterial({ color: 0xff4444 });
+        const board = new THREE.Mesh(boardGeo, boardMat);
+        board.position.y = 0.05;
+        board.castShadow = true;
+        player.add(board);
+        
+        // Body
+        const bodyGeo = new THREE.BoxGeometry(0.8, 1, 0.4);
+        const bodyMat = new THREE.MeshLambertMaterial({ color: 0x4488ff });
+        const body = new THREE.Mesh(bodyGeo, bodyMat);
+        body.position.y = 1.1;
+        body.castShadow = true;
+        player.add(body);
+        
+        // Head
+        const headGeo = new THREE.BoxGeometry(0.5, 0.5, 0.5);
+        const headMat = new THREE.MeshLambertMaterial({ color: 0xffcc99 });
+        const head = new THREE.Mesh(headGeo, headMat);
+        head.position.y = 1.85;
+        head.castShadow = true;
+        player.add(head);
+        
+        // Arms
+        const armGeo = new THREE.BoxGeometry(0.2, 0.8, 0.2);
+        const armMat = new THREE.MeshLambertMaterial({ color: 0x4488ff });
+        const leftArm = new THREE.Mesh(armGeo, armMat);
+        leftArm.position.set(-0.5, 1.1, 0);
+        leftArm.castShadow = true;
+        player.add(leftArm);
+        const rightArm = new THREE.Mesh(armGeo, armMat);
+        rightArm.position.set(0.5, 1.1, 0);
+        rightArm.castShadow = true;
+        player.add(rightArm);
+        
+        // Legs
+        const legGeo = new THREE.BoxGeometry(0.3, 0.6, 0.3);
+        const legMat = new THREE.MeshLambertMaterial({ color: 0x333333 });
+        const leftLeg = new THREE.Mesh(legGeo, legMat);
+        leftLeg.position.set(-0.2, 0.4, 0);
+        leftLeg.castShadow = true;
+        player.add(leftLeg);
+        const rightLeg = new THREE.Mesh(legGeo, legMat);
+        rightLeg.position.set(0.2, 0.4, 0);
+        rightLeg.castShadow = true;
+        player.add(rightLeg);
+        
+        player.position.set(0, 2, 0);
+        scene.add(player);
+
+        // Game state
+        const keys = {};
+        let velocity = 0;
+        let verticalVelocity = 0;
+        let isJumping = false;
+        let rotation = 0;
+        
+        // Input
+        document.addEventListener('keydown', (e) => {
+            keys[e.code] = true;
+            if (e.code === 'Space' && !isJumping) {
+                verticalVelocity = 8;
+                isJumping = true;
+            }
+        });
+        document.addEventListener('keyup', (e) => {
+            keys[e.code] = false;
+        });
+
+        // Resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // Game loop
+        const clock = new THREE.Clock();
+        
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+            
+            // Turning
+            if (keys['KeyA']) rotation += 2 * delta;
+            if (keys['KeyD']) rotation -= 2 * delta;
+            player.rotation.y = rotation;
+            
+            // Speed control
+            if (keys['KeyW']) velocity += 15 * delta;
+            if (keys['KeyS']) velocity -= 15 * delta;
+            velocity = Math.max(0, Math.min(velocity, 30));
+            
+            // Gravity / slope acceleration
+            velocity += 5 * delta; // slope pulls you down
+            velocity *= 0.99; // friction
+            
+            // Jump physics
+            if (isJumping) {
+                verticalVelocity -= 20 * delta;
+                player.position.y += verticalVelocity * delta;
+                if (player.position.y <= 2) {
+                    player.position.y = 2;
+                    verticalVelocity = 0;
+                    isJumping = false;
+                }
+            }
+            
+            // Move forward in facing direction
+            const forward = new THREE.Vector3(0, 0, -1);
+            forward.applyAxisAngle(new THREE.Vector3(0, 1, 0), rotation);
+            player.position.add(forward.multiplyScalar(velocity * delta));
+            
+            // Slope height at player position (approximate)
+            const slopeHeight = -player.position.z * 0.3;
+            if (!isJumping) {
+                player.position.y = 2 + slopeHeight;
+            }
+            
+            // Keep player on slope horizontally
+            player.position.x = Math.max(-slopeWidth / 2 + 2, Math.min(slopeWidth / 2 - 2, player.position.x));
+            
+            // Camera follows behind player
+            const cameraOffset = new THREE.Vector3(0, 5, 10);
+            cameraOffset.applyAxisAngle(new THREE.Vector3(0, 1, 0), rotation);
+            camera.position.copy(player.position).add(cameraOffset);
+            camera.lookAt(player.position);
+            
+            // HUD
+            document.getElementById('speed').textContent = Math.round(velocity * 3.6);
+            document.getElementById('height').textContent = Math.round(-player.position.z * 0.3);
+            
+            renderer.render(scene, camera);
+        }
+        
+        animate();
+    </script>
+</body>
+</html>
