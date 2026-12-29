@@ -41,6 +41,10 @@ Steepness varies along every run — expect steep pitches and flat rests.
 
 Hit a tree, rock, or gate post and you wipe out — tumble, bounce, restart.
 
+Snow berms line the piste edges: ride over them slowly, or hit them fast
+to launch into the air. Beyond the berms is dense forest; terrain banks
+and a hard limit keep you within about two slope-widths of the piste.
+
 ## Tech
 
 - [Three.js](https://threejs.org/) (r128, via CDN)

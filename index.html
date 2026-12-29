@@ -106,10 +106,10 @@
         // Grade scales the slope; steepness varies along the run via a
         // sinusoidal profile, so each slope has steep and flat sections.
         const DIFFS = {
-            green: { grade: 0.16, friction: 0.22, label: 'Green' },
-            blue:  { grade: 0.30, friction: 0.17, label: 'Blue' },
-            red:   { grade: 0.42, friction: 0.13, label: 'Red' },
-            black: { grade: 0.60, friction: 0.10, label: 'Black' }
+            green: { grade: 0.16, friction: 0.13, label: 'Green' },
+            blue:  { grade: 0.30, friction: 0.09, label: 'Blue' },
+            red:   { grade: 0.42, friction: 0.075, label: 'Red' },
+            black: { grade: 0.60, friction: 0.06, label: 'Black' }
         };
         let currentDiff = 'blue';
         let grade = DIFFS.blue.grade;
@@ -125,12 +125,37 @@
         const TERRAIN_Z_CENTER = -200; // spans z = +100 .. -500
         const FINISH_Z = -430;
         const PISTE_HALF = 13;         // groomed corridor half-width
+        const WALL_X = PISTE_HALF;     // snow berm along each piste edge
+        const WALL_W = 1.2;
+        const WALL_H = 0.9;
+        const BANK_START = 34;         // terrain bank confines the player
+        const BOUND_X = 42;            // hard sideways limit
 
-        function heightAt(x, z) {
+        function wallProfile(x) {
+            const d = Math.abs(Math.abs(x) - WALL_X);
+            if (d >= WALL_W) return 0;
+            const t = d / WALL_W;
+            return WALL_H * (1 - t * t);
+        }
+
+        function bankProfile(x) {
+            const ax = Math.abs(x);
+            if (ax <= BANK_START) return 0;
+            const d = ax - BANK_START;
+            return Math.min(d * d * 0.35, 8);
+        }
+
+        // Terrain mesh base (the berm is a separate ribbon mesh)
+        function baseHeight(x, z) {
             const base = grade * (0.55 * z + 15 * (1 - Math.cos(0.03 * z)));
-            return base
+            return base + bankProfile(x)
                 + 1.2 * Math.sin(x * 0.07) * Math.cos(z * 0.045)
                 + 0.6 * Math.sin(z * 0.09 + x * 0.04);
+        }
+
+        // Physics/camera height: includes the rideable edge berms
+        function heightAt(x, z) {
+            return baseHeight(x, z) + wallProfile(x);
         }
 
         function terrainNormal(x, z, target) {
@@ -170,7 +195,7 @@
         function std(color) { return new THREE.MeshStandardMaterial({ color, roughness: 0.8 }); }
 
         // ---------- Terrain mesh (piste corridor in vertex colors) ----------
-        const terrainGeo = new THREE.PlaneGeometry(TERRAIN_W, TERRAIN_L, 100, 220);
+        const terrainGeo = new THREE.PlaneGeometry(TERRAIN_W, TERRAIN_L, 160, 220);
         terrainGeo.rotateX(-Math.PI / 2);
         const tp = terrainGeo.attributes.position;
         const colors = new Float32Array(tp.count * 3);
@@ -202,7 +227,7 @@
         function rebuildTerrain() {
             const pos = terrainGeo.attributes.position;
             for (let i = 0; i < pos.count; i++) {
-                pos.setY(i, heightAt(pos.getX(i), pos.getZ(i) + TERRAIN_Z_CENTER));
+                pos.setY(i, baseHeight(pos.getX(i), pos.getZ(i) + TERRAIN_Z_CENTER));
             }
             pos.needsUpdate = true;
             terrainGeo.computeVertexNormals();
@@ -216,16 +241,17 @@
         const rockData = [];
         const poleData = [];
 
-        for (let i = 0; i < 280; i++) {
+        for (let i = 0; i < 3000; i++) {
             const side = Math.random() < 0.5 ? -1 : 1;
-            const x = side * (PISTE_HALF + 2 + Math.random() * (TERRAIN_W / 2 - PISTE_HALF - 6));
+            // Bias trees toward the piste so the accessible forest is dense
+            const x = side * (PISTE_HALF + 2 + Math.pow(Math.random(), 1.6) * (TERRAIN_W / 2 - PISTE_HALF - 6));
             const z = 90 - Math.random() * 580;
-            const s = 0.8 + Math.random() * 0.9;
+            const s = 0.7 + Math.random() * 1.1;
             treeData.push({ x, z, s });
             obstacles.push({ x, z, r: 0.6 * s, h: 100 });
         }
         // A few trees framing the piste edge
-        for (let i = 0; i < 20; i++) {
+        for (let i = 0; i < 40; i++) {
             const side = Math.random() < 0.5 ? -1 : 1;
             const x = side * (PISTE_HALF + 0.5 + Math.random() * 2);
             const z = 90 - Math.random() * 580;
@@ -254,9 +280,16 @@
         const leafGeo = new THREE.ConeGeometry(1.6, 4.5, 8);
         leafGeo.translate(0, 4, 0);
         const trunkMesh = new THREE.InstancedMesh(trunkGeo, std(0x6b4226), treeData.length);
-        const leafMesh = new THREE.InstancedMesh(leafGeo, std(0x2d5a2d), treeData.length);
+        const leafMesh = new THREE.InstancedMesh(leafGeo, std(0xffffff), treeData.length);
         trunkMesh.castShadow = true;
         leafMesh.castShadow = true;
+        // Vary foliage color per tree
+        const leafColor = new THREE.Color();
+        for (let i = 0; i < treeData.length; i++) {
+            leafColor.setHSL(0.32 + Math.random() * 0.05, 0.35 + Math.random() * 0.25, 0.16 + Math.random() * 0.12);
+            leafMesh.setColorAt(i, leafColor);
+        }
+        leafMesh.instanceColor.needsUpdate = true;
         scene.add(trunkMesh);
         scene.add(leafMesh);
 
@@ -318,6 +351,41 @@
             gatePosts.forEach(g => { g.mesh.position.y = heightAt(g.x, g.z) + 2.5; });
             banner.position.y = heightAt(0, FINISH_Z) + 5;
         }
+
+        // ---------- Edge berms (rideable walls) ----------
+        // Ribbon meshes matching wallProfile exactly, so physics and
+        // visuals agree. The terrain mesh intentionally excludes the berm.
+        function buildWallRibbon(side) {
+            const NX = 8, NZ = 240;
+            const positions = [];
+            const indices = [];
+            for (let iz = 0; iz <= NZ; iz++) {
+                const z = 100 + (-500 - 100) * (iz / NZ);
+                for (let ix = 0; ix <= NX; ix++) {
+                    const x = side * (WALL_X - WALL_W + (2 * WALL_W * ix) / NX);
+                    positions.push(x, heightAt(x, z), z);
+                }
+            }
+            for (let iz = 0; iz < NZ; iz++) {
+                for (let ix = 0; ix < NX; ix++) {
+                    const a = iz * (NX + 1) + ix;
+                    const b = a + NX + 1;
+                    indices.push(a, b, a + 1, b, b + 1, a + 1);
+                }
+            }
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            geo.setIndex(indices);
+            geo.computeVertexNormals();
+            const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+                color: 0xf0f6ff, roughness: 0.9, side: THREE.DoubleSide
+            }));
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+            scene.add(mesh);
+        }
+        buildWallRibbon(-1);
+        buildWallRibbon(1);
 
         // ---------- Character (sideways stance on board) ----------
         // Local space: board points along -Z, rider's chest faces +X.
@@ -467,7 +535,7 @@
         // ---------- Game state ----------
         const G = 9.81;
         const ACCEL_SCALE = 1.5; // arcade gravity boost: ~50% faster slopes
-        const MAX_SPEED = 42;
+        const MAX_SPEED = 50;
         const PLAYER_R = 0.45;
         const keys = {};
         let px = 0, pz = 30, yOff = 0, vy = 0;
@@ -485,6 +553,7 @@
         let crashPhase = 0;
         let crashTime = 0;
         let crashDir = 1;
+        let wasInWall = false;
         const vel = new THREE.Vector3(); // velocity, kept on the terrain plane
 
         const normal = new THREE.Vector3();
@@ -508,6 +577,7 @@
             jumping = false; finished = false; landedTimer = 0;
             brakeAmount = 0; brakeDir = 1;
             crashPhase = 0; crashTime = 0;
+            wasInWall = false;
             vel.set(0, 0, 0);
             tilt.rotation.set(0, 0, 0);
             tilt.position.set(0, 0, 0);
@@ -598,8 +668,7 @@
             vel.multiplyScalar(Math.exp(-2.5 * dt));
             px += vel.x * dt;
             pz += vel.z * dt;
-            const halfW = TERRAIN_W / 2 - 4;
-            px = Math.max(-halfW, Math.min(halfW, px));
+            px = Math.max(-BOUND_X, Math.min(BOUND_X, px));
             pz = Math.min(95, pz);
 
             // Hop and damped bounces
@@ -723,11 +792,20 @@
                 px += vel.x * dt;
                 pz += vel.z * dt;
 
-                // Soft bounds
-                const halfW = TERRAIN_W / 2 - 4;
-                if (px > halfW) { px = halfW; vel.x = -Math.abs(vel.x) * 0.25; }
-                if (px < -halfW) { px = -halfW; vel.x = Math.abs(vel.x) * 0.25; }
+                // Confinement: terrain bank + hard sideways limit
+                if (px > BOUND_X) { px = BOUND_X; vel.x = -Math.abs(vel.x) * 0.4; }
+                if (px < -BOUND_X) { px = -BOUND_X; vel.x = Math.abs(vel.x) * 0.4; }
                 if (pz > 95) { pz = 95; vel.z = -Math.abs(vel.z) * 0.25; }
+
+                // Edge berm: ride over it slowly, launch if too fast
+                const sp = vel.length();
+                const inWallNow = Math.abs(Math.abs(px) - WALL_X) < WALL_W;
+                if (inWallNow && !wasInWall && !jumping && yOff <= 0.01 && sp > 12) {
+                    jumping = true;
+                    vy = Math.min(3 + sp * 0.12, 7);
+                    yOff = 0.02;
+                }
+                wasInWall = inWallNow;
 
                 // Snap to terrain (or jump arc)
                 const groundY = heightAt(px, pz);
