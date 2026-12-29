@@ -466,7 +466,8 @@
 
         // ---------- Game state ----------
         const G = 9.81;
-        const MAX_SPEED = 28;
+        const ACCEL_SCALE = 1.5; // arcade gravity boost: ~50% faster slopes
+        const MAX_SPEED = 42;
         const PLAYER_R = 0.45;
         const keys = {};
         let px = 0, pz = 30, yOff = 0, vy = 0;
@@ -676,7 +677,7 @@
                     // Steepness comes from the terrain profile, not from W.
                     tmpA.set(0, -G, 0);
                     tmpA.addScaledVector(normal, -tmpA.dot(normal));
-                    vel.addScaledVector(tmpA, dt);
+                    vel.addScaledVector(tmpA, dt * ACCEL_SCALE);
                     // Keep velocity on the surface
                     vel.addScaledVector(normal, -vel.dot(normal));
 
