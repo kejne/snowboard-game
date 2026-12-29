@@ -46,8 +46,8 @@
 </head>
 <body>
     <div id="hud">Speed: <span id="speed">0</span> km/h &nbsp;|&nbsp; Drop: <span id="alt">0</span>m</div>
-    <div id="controls">W: tuck &nbsp; S: brake &nbsp; A/D: carve &nbsp; Space: jump &nbsp; R: restart</div>
-    <div id="overlay">FINISH!<br><small>Press R to ride again</small></div>
+    <div id="controls">W: tuck &nbsp; S: snowplow brake &nbsp; A/D: carve &nbsp; Space: jump &nbsp; R: restart</div>
+    <div id="overlay"></div>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
     <script>
         // ---------- Terrain ----------
@@ -113,7 +113,11 @@
         terrain.receiveShadow = true;
         scene.add(terrain);
 
-        // ---------- Scenery ----------
+        // ---------- Scenery (with collision shapes) ----------
+        // Every obstacle: { x, z, r (collision radius), h (height you must
+        // clear by jumping) }. Trees are unsurpassable, rocks can be jumped.
+        const obstacles = [];
+
         function std(color) { return new THREE.MeshStandardMaterial({ color, roughness: 0.8 }); }
 
         function createTree(x, z, s) {
@@ -145,22 +149,27 @@
             let x = (Math.random() - 0.5) * (TERRAIN_W - 12);
             if (Math.abs(x) < 9) x += x < 0 ? -10 : 10; // keep the piste clear
             const z = 90 - Math.random() * 580;
-            scene.add(createTree(x, z, 0.8 + Math.random() * 0.9));
+            const s = 0.8 + Math.random() * 0.9;
+            scene.add(createTree(x, z, s));
+            obstacles.push({ x, z, r: 0.6 * s, h: 100 });
         }
         for (let i = 0; i < 25; i++) {
             let x = (Math.random() - 0.5) * (TERRAIN_W - 12);
             if (Math.abs(x) < 7) x += x < 0 ? -8 : 8;
             const z = 90 - Math.random() * 580;
-            scene.add(createRock(x, z, 0.5 + Math.random() * 1.2));
+            const s = 0.5 + Math.random() * 1.2;
+            scene.add(createRock(x, z, s));
+            obstacles.push({ x, z, r: 0.9 * s, h: 1.2 * s });
         }
 
-        // Finish gate
+        // Finish gate (posts are solid too)
         const gateMat = std(0xd43a2f);
         for (const gx of [-7, 7]) {
             const post = new THREE.Mesh(new THREE.BoxGeometry(0.4, 5, 0.4), gateMat);
             post.position.set(gx, heightAt(gx, FINISH_Z) + 2.5, FINISH_Z);
             post.castShadow = true;
             scene.add(post);
+            obstacles.push({ x: gx, z: FINISH_Z, r: 0.5, h: 100 });
         }
         const banner = new THREE.Mesh(new THREE.BoxGeometry(14.4, 1, 0.2), std(0x222222));
         banner.position.set(0, heightAt(0, FINISH_Z) + 5, FINISH_Z);
@@ -180,7 +189,7 @@
         const V = (x, y, z) => new THREE.Vector3(x, y, z);
 
         const player = new THREE.Group();
-        const tilt = new THREE.Group(); // pitch (slope) + roll (lean) live here
+        const tilt = new THREE.Group(); // pitch / roll / brake-yaw live here
         player.add(tilt);
         scene.add(player);
 
@@ -311,9 +320,10 @@
             sprayGeo.attributes.position.needsUpdate = true;
         }
 
-        // ---------- Game state & physics ----------
+        // ---------- Game state ----------
         const G = 9.81;
         const MAX_SPEED = 28;
+        const PLAYER_R = 0.45;
         const keys = {};
         let px = 0, pz = 30, yOff = 0, vy = 0;
         let heading = 0;          // board yaw; forward = (-sin, 0, -cos)
@@ -321,6 +331,13 @@
         let jumping = false;
         let finished = false;
         let landedTimer = 0;
+        // Snowplow brake
+        let brakeAmount = 0;      // 0..1 smoothed
+        let brakeDir = 1;
+        // Crash: 0 = riding, 1 = tumbling, 2 = wiped out (frozen)
+        let crashPhase = 0;
+        let crashTime = 0;
+        let crashDir = 1;
         const vel = new THREE.Vector3(); // velocity, kept on the terrain plane
 
         const normal = new THREE.Vector3();
@@ -332,11 +349,20 @@
             return target.set(-Math.sin(heading), 0, -Math.cos(heading));
         }
 
+        function showOverlay(html) {
+            const el = document.getElementById('overlay');
+            el.innerHTML = html;
+            el.style.display = 'block';
+        }
+
         function reset() {
             px = 0; pz = 30; yOff = 0; vy = 0;
             heading = 0; pitch = 0; roll = 0;
             jumping = false; finished = false; landedTimer = 0;
+            brakeAmount = 0; brakeDir = 1;
+            crashPhase = 0; crashTime = 0;
             vel.set(0, 0, 0);
+            tilt.rotation.set(0, 0, 0);
             document.getElementById('overlay').style.display = 'none';
             headingDir(forward);
             camPos.copy(V(px, heightAt(px, pz), pz)).addScaledVector(forward, -6.5).add(V(0, 3.4, 0));
@@ -346,9 +372,14 @@
         document.addEventListener('keydown', (e) => {
             if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
             keys[e.code] = true;
-            if (e.code === 'Space' && !jumping && !finished) {
+            if (e.code === 'Space' && !jumping && !finished && crashPhase === 0) {
                 vy = 5.5;
                 jumping = true;
+            }
+            if (e.code === 'KeyS') {
+                // Snowplow direction follows the carve key, if held
+                if (keys['KeyA']) brakeDir = 1;
+                else if (keys['KeyD']) brakeDir = -1;
             }
             if (e.code === 'KeyR') reset();
         });
@@ -365,6 +396,61 @@
         const lookTarget = new THREE.Vector3();
         reset();
 
+        // ---------- Collision ----------
+        function checkCollisions() {
+            for (const o of obstacles) {
+                const dx = px - o.x, dz = pz - o.z;
+                const rr = o.r + PLAYER_R;
+                if (dx * dx + dz * dz < rr * rr && yOff < o.h) {
+                    // Push out of the obstacle, then wipe out
+                    const d = Math.sqrt(dx * dx + dz * dz) || 0.001;
+                    px = o.x + (dx / d) * rr;
+                    pz = o.z + (dz / d) * rr;
+                    headingDir(forward);
+                    crashDir = (forward.x * dz - forward.z * dx) >= 0 ? 1 : -1;
+                    vel.multiplyScalar(0.25);
+                    crashPhase = 1;
+                    crashTime = 0;
+                    return;
+                }
+            }
+        }
+
+        // ---------- Crash animation ----------
+        function updateCrash(dt) {
+            crashTime += dt;
+            // Slide to a stop
+            vel.multiplyScalar(Math.exp(-2.5 * dt));
+            px += vel.x * dt;
+            pz += vel.z * dt;
+            const halfW = TERRAIN_W / 2 - 4;
+            px = Math.max(-halfW, Math.min(halfW, px));
+            pz = Math.min(95, pz);
+
+            // Bouncing slides
+            const groundY = heightAt(px, pz);
+            const bounce = Math.abs(Math.sin(crashTime * 9)) * 0.35 * Math.exp(-crashTime * 1.5);
+            player.position.set(px, groundY + bounce, pz);
+            player.rotation.y += dt * 4 * crashDir;
+
+            // Somersault + wobble
+            tilt.rotation.x = pitch + crashTime * 8;
+            tilt.rotation.y += (0 - tilt.rotation.y) * Math.min(1, 6 * dt);
+            tilt.rotation.z = Math.sin(crashTime * 7) * 0.5;
+
+            // Snow spray on impact
+            if (crashTime < 0.8) {
+                headingDir(forward);
+                emitSpray(player.position, forward, 3, 1.3);
+            }
+
+            if (crashTime > 1.4) {
+                crashPhase = 2;
+                finished = true;
+                showOverlay('WIPEOUT!<br><small>Press R to restart</small>');
+            }
+        }
+
         // ---------- Main loop ----------
         const clock = new THREE.Clock();
 
@@ -375,8 +461,14 @@
             const turn = (keys['KeyA'] ? 1 : 0) - (keys['KeyD'] ? 1 : 0);
             const speed = vel.length();
 
-            if (!finished) {
+            if (crashPhase === 1) {
+                updateCrash(dt);
+            } else if (!finished) {
                 terrainNormal(px, pz, normal);
+
+                // Snowplow brake amount (smoothed)
+                const braking = keys['KeyS'] && !jumping && speed > 1;
+                brakeAmount += ((braking ? 1 : 0) - brakeAmount) * Math.min(1, 8 * dt);
 
                 if (!jumping) {
                     // Gravity projected onto the slope -> downhill acceleration
@@ -386,23 +478,26 @@
                     // Keep velocity on the surface
                     vel.addScaledVector(normal, -vel.dot(normal));
 
-                    // Friction: tuck (W) = fast, brake (S) = slow
-                    const mu = keys['KeyW'] ? 0.07 : keys['KeyS'] ? 0.9 : 0.16;
+                    // Friction: tuck (W) = fast, snowplow (S) = strong decel
+                    let mu = keys['KeyW'] ? 0.07 : 0.16;
+                    if (keys['KeyS']) mu = 0.5 + brakeAmount * 1.1;
                     vel.multiplyScalar(Math.exp(-mu * dt));
 
                     // Steering, slower at high speed
                     const turnRate = 2.0 / (1 + vel.length() * 0.05);
                     heading += turn * turnRate * dt;
 
-                    // Edge grip: velocity gradually aligns with the board,
-                    // hard carves scrub speed
+                    // Edge grip: velocity aligns with the board. While
+                    // snowplowing the board is sideways, so grip drops and
+                    // you slide instead of tracking the board.
                     const s = vel.length();
                     if (s > 0.01) {
                         headingDir(tmpB);
                         tmpB.addScaledVector(normal, -tmpB.dot(normal)).normalize();
                         tmpA.copy(vel).normalize();
                         const angle = Math.acos(Math.max(-1, Math.min(1, tmpA.dot(tmpB))));
-                        tmpA.lerp(tmpB, Math.min(1, 5 * dt)).normalize();
+                        const grip = 5 * (1 - 0.85 * brakeAmount);
+                        tmpA.lerp(tmpB, Math.min(1, grip * dt)).normalize();
                         vel.copy(tmpA).multiplyScalar(s * (1 - 0.35 * angle * dt));
                     }
                     if (vel.length() > MAX_SPEED) vel.setLength(MAX_SPEED);
@@ -436,7 +531,8 @@
                 player.position.set(px, groundY + yOff, pz);
                 player.rotation.y = heading;
 
-                // Visual tilt: pitch follows slope (or jump arc), roll leans into carves
+                // Visual tilt: pitch follows slope (or jump arc), roll leans
+                // into carves, brake pitches the rider back
                 let targetPitch, targetRoll;
                 if (jumping) {
                     targetPitch = Math.max(-0.4, Math.min(0.4, vy * 0.06));
@@ -448,25 +544,32 @@
                     targetPitch = Math.atan2(hAhead - hBehind, 1.6);
                     targetRoll = turn * Math.min(speed / 18, 1) * 0.45;
                 }
+                targetPitch += brakeAmount * 0.45; // lean back while snowplowing
                 const k = Math.min(1, 6 * dt);
                 pitch += (targetPitch - pitch) * k;
                 roll += (targetRoll - roll) * k;
                 tilt.rotation.x = pitch;
                 tilt.rotation.z = roll;
+                // Board turns flat across the hill while braking
+                tilt.rotation.y = brakeAmount * brakeDir * 1.25;
 
-                // Snow spray while carving or right after landing
+                // Snow spray while carving, snowplowing, or right after landing
                 if (landedTimer > 0) landedTimer -= dt;
                 headingDir(forward);
-                if (!jumping && speed > 3 && (Math.abs(turn) > 0 || landedTimer > 0)) {
+                if (!jumping && speed > 3 && (Math.abs(turn) > 0 || landedTimer > 0 || brakeAmount > 0.25)) {
                     tmpA.set(px, groundY, pz).addScaledVector(forward, -0.7);
-                    emitSpray(tmpA, forward, landedTimer > 0 ? 8 : 2, landedTimer > 0 ? 1.4 : 0.8);
+                    emitSpray(tmpA, forward, landedTimer > 0 ? 8 : (brakeAmount > 0.25 ? 4 : 2),
+                        landedTimer > 0 ? 1.4 : (brakeAmount > 0.25 ? 1.2 : 0.8));
                 }
 
-                // Finish line
-                if (pz < FINISH_Z) {
+                // Obstacle collisions
+                checkCollisions();
+                if (crashPhase !== 0) {
+                    // Crash started this frame; skip finish check
+                } else if (pz < FINISH_Z) {
                     finished = true;
                     vel.set(0, 0, 0);
-                    document.getElementById('overlay').style.display = 'block';
+                    showOverlay('FINISH!<br><small>Press R to ride again</small>');
                 }
             }
 
