@@ -45,6 +45,12 @@ Snow berms line the piste edges: ride over them slowly, or hit them fast
 to launch into the air. Beyond the berms is dense forest; terrain banks
 and a hard limit keep you within about two slope-widths of the piste.
 
+## Costumes
+
+Press **C** (or the button in the slope menu) to switch between
+**CaptainMan** (blue suit, cowl mask, utility belt, CM chest badge) and
+**Kid Danger** (green suit, mask, yellow belt, KD chest badge).
+
 ## Tech
 
 - [Three.js](https://threejs.org/) (r128, via CDN)

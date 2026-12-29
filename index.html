@@ -80,12 +80,24 @@
         .diff.blue { background: #2266cc; }
         .diff.red { background: #cc2222; }
         .diff.black { background: #222222; }
-        .menu-box small { color: #777; }
+        .menu-box small { color: #777; display: block; }
+        .costume-btn {
+            background: #1d3557;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            padding: 10px 20px;
+            font-family: monospace;
+            font-size: 14px;
+            cursor: pointer;
+            margin-bottom: 16px;
+        }
+        .costume-btn:hover { filter: brightness(1.2); }
     </style>
 </head>
 <body>
     <div id="hud">Speed: <span id="speed">0</span> km/h &nbsp;|&nbsp; Drop: <span id="alt">0</span>m &nbsp;|&nbsp; <span id="diffLabel">Blue</span></div>
-    <div id="controls">A/D: carve &nbsp; S: snowplow brake &nbsp; Space: jump &nbsp; R: slope select</div>
+    <div id="controls">A/D: carve &nbsp; S: snowplow brake &nbsp; Space: jump &nbsp; R: slope select &nbsp; C: costume</div>
     <div id="overlay"></div>
     <div id="menu">
         <div class="menu-box">
@@ -97,6 +109,7 @@
                 <button class="diff red" data-d="red"><b>Red</b><span>Steep &middot; key 3</span></button>
                 <button class="diff black" data-d="black"><b>Black</b><span>Expert ice &middot; key 4</span></button>
             </div>
+            <button id="costumeBtn" class="costume-btn"></button>
             <small>Press 1&ndash;4 or click a slope</small>
         </div>
     </div>
@@ -241,19 +254,21 @@
         const rockData = [];
         const poleData = [];
 
-        for (let i = 0; i < 3000; i++) {
+        for (let i = 0; i < 2400; i++) {
             const side = Math.random() < 0.5 ? -1 : 1;
-            // Bias trees toward the piste so the accessible forest is dense
-            const x = side * (PISTE_HALF + 2 + Math.pow(Math.random(), 1.6) * (TERRAIN_W / 2 - PISTE_HALF - 6));
+            // Sparse just outside the piste (ride out and back in),
+            // denser the further from the slope you go
+            const x = side * (PISTE_HALF + 2 + Math.pow(Math.random(), 0.4) * (TERRAIN_W / 2 - PISTE_HALF - 6));
+            if (Math.abs(x) < 20 && Math.random() < 0.85) continue; // clear strip by the berm
             const z = 90 - Math.random() * 580;
             const s = 0.7 + Math.random() * 1.1;
             treeData.push({ x, z, s });
             obstacles.push({ x, z, r: 0.6 * s, h: 100 });
         }
         // A few trees framing the piste edge
-        for (let i = 0; i < 40; i++) {
+        for (let i = 0; i < 12; i++) {
             const side = Math.random() < 0.5 ? -1 : 1;
-            const x = side * (PISTE_HALF + 0.5 + Math.random() * 2);
+            const x = side * (PISTE_HALF + 3 + Math.random() * 3);
             const z = 90 - Math.random() * 580;
             const s = 0.8 + Math.random() * 0.7;
             treeData.push({ x, z, s });
@@ -355,6 +370,8 @@
         // ---------- Edge berms (rideable walls) ----------
         // Ribbon meshes matching wallProfile exactly, so physics and
         // visuals agree. The terrain mesh intentionally excludes the berm.
+        const wallMeshes = [];
+
         function buildWallRibbon(side) {
             const NX = 8, NZ = 240;
             const positions = [];
@@ -383,9 +400,22 @@
             mesh.castShadow = true;
             mesh.receiveShadow = true;
             scene.add(mesh);
+            wallMeshes.push(geo);
         }
         buildWallRibbon(-1);
         buildWallRibbon(1);
+
+        // Re-fit berms to the terrain when the slope grade changes
+        function updateWallY() {
+            for (const geo of wallMeshes) {
+                const attr = geo.attributes.position;
+                for (let i = 0; i < attr.count; i++) {
+                    attr.setY(i, heightAt(attr.getX(i), attr.getZ(i)));
+                }
+                attr.needsUpdate = true;
+                geo.computeVertexNormals();
+            }
+        }
 
         // ---------- Character (sideways stance on board) ----------
         // Local space: board points along -Z, rider's chest faces +X.
@@ -405,17 +435,22 @@
         player.add(tilt);
         scene.add(player);
 
-        const boardMat = std(0xd43a2f);
+        const boardMat = std(0x1f4fa0);
         const darkMat = std(0x2b2b2b);
-        const pantsMat = std(0x3d4450);
-        const jacketMat = std(0x3a6ea5);
-        const skinMat = std(0xffcc99);
+        const pantsMat = std(0x1a3f80);
+        const suitMat = std(0x1f4fa0);
+        const beltMat = std(0x222222);
+        const stripeMat = std(0xf2c500);
+        const eyeMat = std(0xffffff);
 
         // Board with upturned tips and bindings
         const board = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.06, 1.7), boardMat);
         board.position.y = 0.05;
         board.castShadow = true;
         tilt.add(board);
+        const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.07, 1.7), stripeMat);
+        stripe.position.y = 0.055;
+        tilt.add(stripe);
         const nose = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.06, 0.34), boardMat);
         nose.position.set(0, 0.11, -0.94);
         nose.rotation.x = 0.45;
@@ -454,33 +489,96 @@
         pelvis.position.set(0, 1.02, 0);
         pelvis.castShadow = true;
         tilt.add(pelvis);
-        tilt.add(limb(V(0, 1.08, 0), V(0.06, 1.56, 0), 0.34, 0.60, jacketMat));
+        tilt.add(limb(V(0, 1.08, 0), V(0.06, 1.56, 0), 0.34, 0.60, suitMat));
 
         // Arms out for balance
         for (const s of [-1, 1]) {
             const shoulder = V(0.06, 1.52, 0.32 * s);
             const elbow = V(0.06, 1.18, 0.52 * s);
             const hand = V(0.30, 1.00, 0.62 * s);
-            tilt.add(limb(shoulder, elbow, 0.13, 0.13, jacketMat));
-            tilt.add(limb(elbow, hand, 0.12, 0.12, jacketMat));
+            tilt.add(limb(shoulder, elbow, 0.13, 0.13, suitMat));
+            tilt.add(limb(elbow, hand, 0.12, 0.12, suitMat));
             const glove = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.14), darkMat);
             glove.position.copy(hand);
             glove.castShadow = true;
             tilt.add(glove);
         }
 
-        // Head, beanie, goggles
-        const head = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.38, 0.40), skinMat);
+        // Belt, knee and elbow pads
+        const belt = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.10, 0.52), beltMat);
+        belt.position.set(0, 1.06, 0);
+        belt.castShadow = true;
+        tilt.add(belt);
+        for (const k of [kneeF, kneeB]) {
+            const pad = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.16, 0.20), darkMat);
+            pad.position.copy(k);
+            pad.castShadow = true;
+            tilt.add(pad);
+        }
+        for (const s of [-1, 1]) {
+            const pad = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.16), darkMat);
+            pad.position.set(0.06, 1.18, 0.52 * s);
+            tilt.add(pad);
+        }
+
+        // Masked head with eyes (superhero cowl)
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.38, 0.40), suitMat);
         head.position.set(0.08, 1.80, 0);
         head.castShadow = true;
         tilt.add(head);
-        const beanie = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.16, 0.42), boardMat);
-        beanie.position.set(0.08, 2.03, 0);
-        beanie.castShadow = true;
-        tilt.add(beanie);
-        const goggles = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.12, 0.32), darkMat);
-        goggles.position.set(0.28, 1.82, 0);
-        tilt.add(goggles);
+        for (const s of [-1, 1]) {
+            const eye = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.10, 0.13), eyeMat);
+            eye.position.set(0.285, 1.84, 0.095 * s);
+            tilt.add(eye);
+        }
+
+        // Chest emblem (canvas texture badge)
+        function emblemTexture(label, bg, fg) {
+            const c = document.createElement('canvas');
+            c.width = 128; c.height = 128;
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = bg;
+            ctx.beginPath();
+            ctx.arc(64, 64, 60, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = fg;
+            ctx.font = 'bold 56px monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(label, 64, 68);
+            return new THREE.CanvasTexture(c);
+        }
+        const emblemTex = {
+            captainman: emblemTexture('CM', '#f2c500', '#1f4fa0'),
+            kiddanger: emblemTexture('KD', '#f2c500', '#237a3c')
+        };
+        const emblem = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.34),
+            new THREE.MeshBasicMaterial({ map: emblemTex.captainman, transparent: true }));
+        emblem.position.set(0.215, 1.34, 0);
+        emblem.rotation.y = Math.PI / 2;
+        tilt.add(emblem);
+
+        // ---------- Costumes ----------
+        let costume = 'captainman';
+        const COSTUMES = {
+            captainman: { suit: 0x1f4fa0, pants: 0x1a3f80, board: 0x1f4fa0, belt: 0x222222, tex: emblemTex.captainman, label: 'CaptainMan' },
+            kiddanger: { suit: 0x2e8b47, pants: 0x237a3c, board: 0x2e8b47, belt: 0xf2c500, tex: emblemTex.kiddanger, label: 'Kid Danger' }
+        };
+        function applyCostume() {
+            const c = COSTUMES[costume];
+            suitMat.color.setHex(c.suit);
+            pantsMat.color.setHex(c.pants);
+            boardMat.color.setHex(c.board);
+            beltMat.color.setHex(c.belt);
+            emblem.material.map = c.tex;
+            emblem.material.needsUpdate = true;
+            document.getElementById('costumeBtn').textContent = 'Costume: ' + c.label + ' (C)';
+        }
+        function toggleCostume() {
+            costume = costume === 'captainman' ? 'kiddanger' : 'captainman';
+            applyCostume();
+        }
+        applyCostume();
 
         // ---------- Snow spray particles ----------
         const SPRAY_N = 150;
@@ -594,6 +692,7 @@
             friction = DIFFS[name].friction;
             rebuildTerrain();
             updateSceneryY();
+            updateWallY();
             reset();
             menuOpen = false;
             document.getElementById('menu').style.display = 'none';
@@ -609,6 +708,7 @@
         document.querySelectorAll('.diff').forEach(btn => {
             btn.addEventListener('click', () => selectDifficulty(btn.dataset.d));
         });
+        document.getElementById('costumeBtn').addEventListener('click', toggleCostume);
 
         document.addEventListener('keydown', (e) => {
             if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
@@ -625,6 +725,7 @@
                 else if (keys['KeyD']) brakeDir = -1;
             }
             if (e.code === 'KeyR' && !menuOpen) openMenu();
+            if (e.code === 'KeyC') toggleCostume();
         });
         document.addEventListener('keyup', (e) => { keys[e.code] = false; });
 
@@ -705,6 +806,7 @@
         // ---------- Init world ----------
         rebuildTerrain();
         updateSceneryY();
+        updateWallY();
         reset();
 
         // ---------- Main loop ----------
