@@ -28,219 +28,477 @@
             text-shadow: 1px 1px 2px black;
             pointer-events: none;
         }
+        #overlay {
+            display: none;
+            position: fixed;
+            top: 40%;
+            left: 0;
+            right: 0;
+            text-align: center;
+            color: white;
+            font-family: monospace;
+            font-size: 32px;
+            text-shadow: 2px 2px 4px black;
+            pointer-events: none;
+        }
+        #overlay small { font-size: 16px; }
     </style>
 </head>
 <body>
-    <div id="hud">Speed: <span id="speed">0</span> km/h | Height: <span id="height">0</span>m</div>
-    <div id="controls">W/S: speed | A/D: turn | Space: jump</div>
+    <div id="hud">Speed: <span id="speed">0</span> km/h &nbsp;|&nbsp; Drop: <span id="alt">0</span>m</div>
+    <div id="controls">W: tuck &nbsp; S: brake &nbsp; A/D: carve &nbsp; Space: jump &nbsp; R: restart</div>
+    <div id="overlay">FINISH!<br><small>Press R to ride again</small></div>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
     <script>
-        // Scene setup
-        const scene = new THREE.Scene();
-        scene.background = new THREE.Color(0x87CEEB);
-        scene.fog = new THREE.Fog(0x87CEEB, 50, 200);
+        // ---------- Terrain ----------
+        // Single source of truth for ground height. The mesh AND the physics
+        // both sample this function, so the player can never float or sink.
+        const TERRAIN_W = 160;
+        const TERRAIN_L = 600;
+        const TERRAIN_Z_CENTER = -200; // spans z = +100 .. -500
+        const FINISH_Z = -430;
 
-        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        function heightAt(x, z) {
+            return 0.24 * z
+                + 1.2 * Math.sin(x * 0.07) * Math.cos(z * 0.045)
+                + 0.6 * Math.sin(z * 0.09 + x * 0.04);
+        }
+
+        function terrainNormal(x, z, target) {
+            const e = 0.5;
+            const dx = (heightAt(x + e, z) - heightAt(x - e, z)) / (2 * e);
+            const dz = (heightAt(x, z + e) - heightAt(x, z - e)) / (2 * e);
+            return target.set(-dx, 1, -dz).normalize();
+        }
+
+        // ---------- Scene ----------
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x9fc4e8);
+        scene.fog = new THREE.Fog(0x9fc4e8, 60, 320);
+
+        const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 1200);
         const renderer = new THREE.WebGLRenderer({ antialias: true });
         renderer.setSize(window.innerWidth, window.innerHeight);
         renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
         document.body.appendChild(renderer.domElement);
 
-        // Lighting
-        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
-        scene.add(ambientLight);
-        const sunLight = new THREE.DirectionalLight(0xffffff, 0.8);
-        sunLight.position.set(50, 100, 50);
-        sunLight.castShadow = true;
-        sunLight.shadow.mapSize.width = 2048;
-        sunLight.shadow.mapSize.height = 2048;
-        scene.add(sunLight);
+        scene.add(new THREE.AmbientLight(0xffffff, 0.35));
+        scene.add(new THREE.HemisphereLight(0xbfd8ff, 0xffffff, 0.45));
+        const sun = new THREE.DirectionalLight(0xfff4e0, 0.9);
+        sun.castShadow = true;
+        sun.shadow.mapSize.width = 2048;
+        sun.shadow.mapSize.height = 2048;
+        sun.shadow.camera.left = -50;
+        sun.shadow.camera.right = 50;
+        sun.shadow.camera.top = 50;
+        sun.shadow.camera.bottom = -50;
+        sun.shadow.camera.far = 300;
+        const sunOffset = new THREE.Vector3(60, 100, 40);
+        scene.add(sun);
+        scene.add(sun.target);
 
-        // Snow ground - a long slope
-        const slopeLength = 500;
-        const slopeWidth = 100;
-        const slopeGeometry = new THREE.PlaneGeometry(slopeWidth, slopeLength, 20, 100);
-        // Tilt the slope
-        const positions = slopeGeometry.attributes.position;
-        for (let i = 0; i < positions.count; i++) {
-            const y = positions.getY(i);
-            positions.setZ(i, y * 0.3); // creates a downhill slope
+        // ---------- Terrain mesh ----------
+        const terrainGeo = new THREE.PlaneGeometry(TERRAIN_W, TERRAIN_L, 100, 220);
+        terrainGeo.rotateX(-Math.PI / 2);
+        const tp = terrainGeo.attributes.position;
+        for (let i = 0; i < tp.count; i++) {
+            tp.setY(i, heightAt(tp.getX(i), tp.getZ(i) + TERRAIN_Z_CENTER));
         }
-        slopeGeometry.computeVertexNormals();
-        const slopeMaterial = new THREE.MeshLambertMaterial({ color: 0xffffff });
-        const slope = new THREE.Mesh(slopeGeometry, slopeMaterial);
-        slope.rotation.x = -Math.PI / 2;
-        slope.position.z = -slopeLength / 2;
-        slope.receiveShadow = true;
-        scene.add(slope);
+        terrainGeo.computeVertexNormals();
+        const terrain = new THREE.Mesh(terrainGeo, new THREE.MeshStandardMaterial({
+            color: 0xf4f8ff, roughness: 0.95, metalness: 0
+        }));
+        terrain.position.z = TERRAIN_Z_CENTER;
+        terrain.receiveShadow = true;
+        scene.add(terrain);
 
-        // Trees (simple cones) for scenery
-        function createTree(x, z) {
-            const treeGroup = new THREE.Group();
-            const trunkGeo = new THREE.CylinderGeometry(0.3, 0.4, 2, 8);
-            const trunkMat = new THREE.MeshLambertMaterial({ color: 0x8B4513 });
-            const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+        // ---------- Scenery ----------
+        function std(color) { return new THREE.MeshStandardMaterial({ color, roughness: 0.8 }); }
+
+        function createTree(x, z, s) {
+            const g = new THREE.Group();
+            const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.35, 2, 7), std(0x6b4226));
             trunk.position.y = 1;
             trunk.castShadow = true;
-            treeGroup.add(trunk);
-            
-            const leavesGeo = new THREE.ConeGeometry(1.5, 4, 8);
-            const leavesMat = new THREE.MeshLambertMaterial({ color: 0x2d5a2d });
-            const leaves = new THREE.Mesh(leavesGeo, leavesMat);
+            g.add(trunk);
+            const leaves = new THREE.Mesh(new THREE.ConeGeometry(1.6, 4.5, 8), std(0x2d5a2d));
             leaves.position.y = 4;
             leaves.castShadow = true;
-            treeGroup.add(leaves);
-            
-            treeGroup.position.set(x, 0, z);
-            return treeGroup;
-        }
-        
-        for (let i = 0; i < 30; i++) {
-            const side = Math.random() > 0.5 ? 1 : -1;
-            const x = side * (slopeWidth / 2 + Math.random() * 20 + 5);
-            const z = -Math.random() * slopeLength;
-            scene.add(createTree(x, z));
+            g.add(leaves);
+            g.position.set(x, heightAt(x, z), z);
+            g.scale.setScalar(s);
+            return g;
         }
 
-        // Player character (Roblox-style blocky character on snowboard)
+        function createRock(x, z, s) {
+            const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(1, 0), std(0x8a8f98));
+            rock.position.set(x, heightAt(x, z) + 0.3 * s, z);
+            rock.scale.set(s, s * 0.7, s);
+            rock.rotation.set(Math.random(), Math.random(), Math.random());
+            rock.castShadow = true;
+            rock.receiveShadow = true;
+            return rock;
+        }
+
+        for (let i = 0; i < 80; i++) {
+            let x = (Math.random() - 0.5) * (TERRAIN_W - 12);
+            if (Math.abs(x) < 9) x += x < 0 ? -10 : 10; // keep the piste clear
+            const z = 90 - Math.random() * 580;
+            scene.add(createTree(x, z, 0.8 + Math.random() * 0.9));
+        }
+        for (let i = 0; i < 25; i++) {
+            let x = (Math.random() - 0.5) * (TERRAIN_W - 12);
+            if (Math.abs(x) < 7) x += x < 0 ? -8 : 8;
+            const z = 90 - Math.random() * 580;
+            scene.add(createRock(x, z, 0.5 + Math.random() * 1.2));
+        }
+
+        // Finish gate
+        const gateMat = std(0xd43a2f);
+        for (const gx of [-7, 7]) {
+            const post = new THREE.Mesh(new THREE.BoxGeometry(0.4, 5, 0.4), gateMat);
+            post.position.set(gx, heightAt(gx, FINISH_Z) + 2.5, FINISH_Z);
+            post.castShadow = true;
+            scene.add(post);
+        }
+        const banner = new THREE.Mesh(new THREE.BoxGeometry(14.4, 1, 0.2), std(0x222222));
+        banner.position.set(0, heightAt(0, FINISH_Z) + 5, FINISH_Z);
+        scene.add(banner);
+
+        // ---------- Character (sideways stance on board) ----------
+        // Local space: board points along -Z, rider's chest faces +X.
+        function limb(a, b, w, d, mat) {
+            const dir = new THREE.Vector3().subVectors(b, a);
+            const len = dir.length();
+            const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, len, d), mat);
+            mesh.position.copy(a).add(b).multiplyScalar(0.5);
+            mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+            mesh.castShadow = true;
+            return mesh;
+        }
+        const V = (x, y, z) => new THREE.Vector3(x, y, z);
+
         const player = new THREE.Group();
-        
-        // Snowboard
-        const boardGeo = new THREE.BoxGeometry(0.4, 0.1, 1.8);
-        const boardMat = new THREE.MeshLambertMaterial({ color: 0xff4444 });
-        const board = new THREE.Mesh(boardGeo, boardMat);
-        board.position.y = 0.05;
-        board.castShadow = true;
-        player.add(board);
-        
-        // Body
-        const bodyGeo = new THREE.BoxGeometry(0.8, 1, 0.4);
-        const bodyMat = new THREE.MeshLambertMaterial({ color: 0x4488ff });
-        const body = new THREE.Mesh(bodyGeo, bodyMat);
-        body.position.y = 1.1;
-        body.castShadow = true;
-        player.add(body);
-        
-        // Head
-        const headGeo = new THREE.BoxGeometry(0.5, 0.5, 0.5);
-        const headMat = new THREE.MeshLambertMaterial({ color: 0xffcc99 });
-        const head = new THREE.Mesh(headGeo, headMat);
-        head.position.y = 1.85;
-        head.castShadow = true;
-        player.add(head);
-        
-        // Arms
-        const armGeo = new THREE.BoxGeometry(0.2, 0.8, 0.2);
-        const armMat = new THREE.MeshLambertMaterial({ color: 0x4488ff });
-        const leftArm = new THREE.Mesh(armGeo, armMat);
-        leftArm.position.set(-0.5, 1.1, 0);
-        leftArm.castShadow = true;
-        player.add(leftArm);
-        const rightArm = new THREE.Mesh(armGeo, armMat);
-        rightArm.position.set(0.5, 1.1, 0);
-        rightArm.castShadow = true;
-        player.add(rightArm);
-        
-        // Legs
-        const legGeo = new THREE.BoxGeometry(0.3, 0.6, 0.3);
-        const legMat = new THREE.MeshLambertMaterial({ color: 0x333333 });
-        const leftLeg = new THREE.Mesh(legGeo, legMat);
-        leftLeg.position.set(-0.2, 0.4, 0);
-        leftLeg.castShadow = true;
-        player.add(leftLeg);
-        const rightLeg = new THREE.Mesh(legGeo, legMat);
-        rightLeg.position.set(0.2, 0.4, 0);
-        rightLeg.castShadow = true;
-        player.add(rightLeg);
-        
-        player.position.set(0, 2, 0);
+        const tilt = new THREE.Group(); // pitch (slope) + roll (lean) live here
+        player.add(tilt);
         scene.add(player);
 
-        // Game state
-        const keys = {};
-        let velocity = 0;
-        let verticalVelocity = 0;
-        let isJumping = false;
-        let rotation = 0;
-        
-        // Input
-        document.addEventListener('keydown', (e) => {
-            keys[e.code] = true;
-            if (e.code === 'Space' && !isJumping) {
-                verticalVelocity = 8;
-                isJumping = true;
-            }
-        });
-        document.addEventListener('keyup', (e) => {
-            keys[e.code] = false;
-        });
+        const boardMat = std(0xd43a2f);
+        const darkMat = std(0x2b2b2b);
+        const pantsMat = std(0x3d4450);
+        const jacketMat = std(0x3a6ea5);
+        const skinMat = std(0xffcc99);
 
-        // Resize
+        // Board with upturned tips and bindings
+        const board = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.06, 1.7), boardMat);
+        board.position.y = 0.05;
+        board.castShadow = true;
+        tilt.add(board);
+        const nose = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.06, 0.34), boardMat);
+        nose.position.set(0, 0.11, -0.94);
+        nose.rotation.x = 0.45;
+        nose.castShadow = true;
+        tilt.add(nose);
+        const tail = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.06, 0.34), boardMat);
+        tail.position.set(0, 0.11, 0.94);
+        tail.rotation.x = -0.45;
+        tail.castShadow = true;
+        tilt.add(tail);
+        for (const bz of [-0.42, 0.42]) {
+            const binding = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.08, 0.22), darkMat);
+            binding.position.set(0, 0.11, bz);
+            tilt.add(binding);
+        }
+
+        // Boots (toes point toward +X, the riding direction of the chest)
+        for (const bz of [-0.42, 0.42]) {
+            const boot = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.16, 0.24), darkMat);
+            boot.position.set(0.03, 0.21, bz);
+            boot.castShadow = true;
+            tilt.add(boot);
+        }
+
+        // Legs with bent knees (knees toward +X)
+        const ankleF = V(0.03, 0.28, -0.42), ankleB = V(0.03, 0.28, 0.42);
+        const kneeF = V(0.17, 0.64, -0.40), kneeB = V(0.17, 0.64, 0.40);
+        const hipF = V(0, 0.98, -0.20), hipB = V(0, 0.98, 0.20);
+        tilt.add(limb(ankleF, kneeF, 0.15, 0.15, pantsMat));
+        tilt.add(limb(ankleB, kneeB, 0.15, 0.15, pantsMat));
+        tilt.add(limb(kneeF, hipF, 0.17, 0.17, pantsMat));
+        tilt.add(limb(kneeB, hipB, 0.17, 0.17, pantsMat));
+
+        // Pelvis + torso (shoulders along Z, chest faces +X)
+        const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.22, 0.48), pantsMat);
+        pelvis.position.set(0, 1.02, 0);
+        pelvis.castShadow = true;
+        tilt.add(pelvis);
+        tilt.add(limb(V(0, 1.08, 0), V(0.06, 1.56, 0), 0.34, 0.60, jacketMat));
+
+        // Arms out for balance
+        for (const s of [-1, 1]) {
+            const shoulder = V(0.06, 1.52, 0.32 * s);
+            const elbow = V(0.06, 1.18, 0.52 * s);
+            const hand = V(0.30, 1.00, 0.62 * s);
+            tilt.add(limb(shoulder, elbow, 0.13, 0.13, jacketMat));
+            tilt.add(limb(elbow, hand, 0.12, 0.12, jacketMat));
+            const glove = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.14), darkMat);
+            glove.position.copy(hand);
+            glove.castShadow = true;
+            tilt.add(glove);
+        }
+
+        // Head, beanie, goggles
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.38, 0.40), skinMat);
+        head.position.set(0.08, 1.80, 0);
+        head.castShadow = true;
+        tilt.add(head);
+        const beanie = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.16, 0.42), boardMat);
+        beanie.position.set(0.08, 2.03, 0);
+        beanie.castShadow = true;
+        tilt.add(beanie);
+        const goggles = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.12, 0.32), darkMat);
+        goggles.position.set(0.28, 1.82, 0);
+        tilt.add(goggles);
+
+        // ---------- Snow spray particles ----------
+        const SPRAY_N = 150;
+        const sprayPos = new Float32Array(SPRAY_N * 3);
+        const sprayVel = [];
+        const sprayLife = new Float32Array(SPRAY_N);
+        for (let i = 0; i < SPRAY_N; i++) {
+            sprayPos[i * 3 + 1] = -9999;
+            sprayVel.push(new THREE.Vector3());
+        }
+        const sprayGeo = new THREE.BufferGeometry();
+        sprayGeo.setAttribute('position', new THREE.BufferAttribute(sprayPos, 3));
+        const spray = new THREE.Points(sprayGeo, new THREE.PointsMaterial({
+            color: 0xffffff, size: 0.16, transparent: true, opacity: 0.85, depthWrite: false
+        }));
+        scene.add(spray);
+        let sprayCursor = 0;
+
+        function emitSpray(pos, forward, count, power) {
+            for (let k = 0; k < count; k++) {
+                const i = sprayCursor;
+                sprayCursor = (sprayCursor + 1) % SPRAY_N;
+                sprayPos[i * 3] = pos.x + (Math.random() - 0.5) * 0.4;
+                sprayPos[i * 3 + 1] = pos.y + 0.1;
+                sprayPos[i * 3 + 2] = pos.z + (Math.random() - 0.5) * 0.4;
+                sprayVel[i].set(
+                    -forward.x * (1 + Math.random() * 2) + (Math.random() - 0.5) * 2,
+                    1 + Math.random() * 2.2 * power,
+                    -forward.z * (1 + Math.random() * 2) + (Math.random() - 0.5) * 2
+                );
+                sprayLife[i] = 0.5 + Math.random() * 0.4;
+            }
+        }
+
+        function updateSpray(dt) {
+            for (let i = 0; i < SPRAY_N; i++) {
+                if (sprayLife[i] <= 0) continue;
+                sprayLife[i] -= dt;
+                if (sprayLife[i] <= 0) {
+                    sprayPos[i * 3 + 1] = -9999;
+                    continue;
+                }
+                const v = sprayVel[i];
+                v.y -= 9.8 * dt * 0.6;
+                sprayPos[i * 3] += v.x * dt;
+                sprayPos[i * 3 + 1] += v.y * dt;
+                sprayPos[i * 3 + 2] += v.z * dt;
+            }
+            sprayGeo.attributes.position.needsUpdate = true;
+        }
+
+        // ---------- Game state & physics ----------
+        const G = 9.81;
+        const MAX_SPEED = 28;
+        const keys = {};
+        let px = 0, pz = 30, yOff = 0, vy = 0;
+        let heading = 0;          // board yaw; forward = (-sin, 0, -cos)
+        let pitch = 0, roll = 0;  // smoothed visual tilt
+        let jumping = false;
+        let finished = false;
+        let landedTimer = 0;
+        const vel = new THREE.Vector3(); // velocity, kept on the terrain plane
+
+        const normal = new THREE.Vector3();
+        const forward = new THREE.Vector3();
+        const tmpA = new THREE.Vector3();
+        const tmpB = new THREE.Vector3();
+
+        function headingDir(target) {
+            return target.set(-Math.sin(heading), 0, -Math.cos(heading));
+        }
+
+        function reset() {
+            px = 0; pz = 30; yOff = 0; vy = 0;
+            heading = 0; pitch = 0; roll = 0;
+            jumping = false; finished = false; landedTimer = 0;
+            vel.set(0, 0, 0);
+            document.getElementById('overlay').style.display = 'none';
+            headingDir(forward);
+            camPos.copy(V(px, heightAt(px, pz), pz)).addScaledVector(forward, -6.5).add(V(0, 3.4, 0));
+            lookTarget.set(px, heightAt(px, pz) + 1.3, pz);
+        }
+
+        document.addEventListener('keydown', (e) => {
+            if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+            keys[e.code] = true;
+            if (e.code === 'Space' && !jumping && !finished) {
+                vy = 5.5;
+                jumping = true;
+            }
+            if (e.code === 'KeyR') reset();
+        });
+        document.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
         window.addEventListener('resize', () => {
             camera.aspect = window.innerWidth / window.innerHeight;
             camera.updateProjectionMatrix();
             renderer.setSize(window.innerWidth, window.innerHeight);
         });
 
-        // Game loop
+        // ---------- Camera (smoothed chase cam) ----------
+        const camPos = new THREE.Vector3();
+        const lookTarget = new THREE.Vector3();
+        reset();
+
+        // ---------- Main loop ----------
         const clock = new THREE.Clock();
-        
+
         function animate() {
             requestAnimationFrame(animate);
-            const delta = clock.getDelta();
-            
-            // Turning
-            if (keys['KeyA']) rotation += 2 * delta;
-            if (keys['KeyD']) rotation -= 2 * delta;
-            player.rotation.y = rotation;
-            
-            // Speed control
-            if (keys['KeyW']) velocity += 15 * delta;
-            if (keys['KeyS']) velocity -= 15 * delta;
-            velocity = Math.max(0, Math.min(velocity, 30));
-            
-            // Gravity / slope acceleration
-            velocity += 5 * delta; // slope pulls you down
-            velocity *= 0.99; // friction
-            
-            // Jump physics
-            if (isJumping) {
-                verticalVelocity -= 20 * delta;
-                player.position.y += verticalVelocity * delta;
-                if (player.position.y <= 2) {
-                    player.position.y = 2;
-                    verticalVelocity = 0;
-                    isJumping = false;
+            const dt = Math.min(clock.getDelta(), 0.05);
+
+            const turn = (keys['KeyA'] ? 1 : 0) - (keys['KeyD'] ? 1 : 0);
+            const speed = vel.length();
+
+            if (!finished) {
+                terrainNormal(px, pz, normal);
+
+                if (!jumping) {
+                    // Gravity projected onto the slope -> downhill acceleration
+                    tmpA.set(0, -G, 0);
+                    tmpA.addScaledVector(normal, -tmpA.dot(normal));
+                    vel.addScaledVector(tmpA, dt);
+                    // Keep velocity on the surface
+                    vel.addScaledVector(normal, -vel.dot(normal));
+
+                    // Friction: tuck (W) = fast, brake (S) = slow
+                    const mu = keys['KeyW'] ? 0.07 : keys['KeyS'] ? 0.9 : 0.16;
+                    vel.multiplyScalar(Math.exp(-mu * dt));
+
+                    // Steering, slower at high speed
+                    const turnRate = 2.0 / (1 + vel.length() * 0.05);
+                    heading += turn * turnRate * dt;
+
+                    // Edge grip: velocity gradually aligns with the board,
+                    // hard carves scrub speed
+                    const s = vel.length();
+                    if (s > 0.01) {
+                        headingDir(tmpB);
+                        tmpB.addScaledVector(normal, -tmpB.dot(normal)).normalize();
+                        tmpA.copy(vel).normalize();
+                        const angle = Math.acos(Math.max(-1, Math.min(1, tmpA.dot(tmpB))));
+                        tmpA.lerp(tmpB, Math.min(1, 5 * dt)).normalize();
+                        vel.copy(tmpA).multiplyScalar(s * (1 - 0.35 * angle * dt));
+                    }
+                    if (vel.length() > MAX_SPEED) vel.setLength(MAX_SPEED);
+                } else {
+                    // Airborne: limited steering, slight drag
+                    heading += turn * 1.0 * dt;
+                    vel.multiplyScalar(Math.exp(-0.05 * dt));
+                    vy -= G * dt;
+                    yOff += vy * dt;
+                    if (yOff <= 0) {
+                        yOff = 0;
+                        jumping = false;
+                        vy = 0;
+                        vel.multiplyScalar(0.96);
+                        landedTimer = 0.25;
+                    }
+                }
+
+                // Integrate
+                px += vel.x * dt;
+                pz += vel.z * dt;
+
+                // Soft bounds
+                const halfW = TERRAIN_W / 2 - 4;
+                if (px > halfW) { px = halfW; vel.x = -Math.abs(vel.x) * 0.25; }
+                if (px < -halfW) { px = -halfW; vel.x = Math.abs(vel.x) * 0.25; }
+                if (pz > 95) { pz = 95; vel.z = -Math.abs(vel.z) * 0.25; }
+
+                // Snap to terrain (or jump arc)
+                const groundY = heightAt(px, pz);
+                player.position.set(px, groundY + yOff, pz);
+                player.rotation.y = heading;
+
+                // Visual tilt: pitch follows slope (or jump arc), roll leans into carves
+                let targetPitch, targetRoll;
+                if (jumping) {
+                    targetPitch = Math.max(-0.4, Math.min(0.4, vy * 0.06));
+                    targetRoll = 0;
+                } else {
+                    headingDir(forward);
+                    const hAhead = heightAt(px + forward.x * 0.8, pz + forward.z * 0.8);
+                    const hBehind = heightAt(px - forward.x * 0.8, pz - forward.z * 0.8);
+                    targetPitch = Math.atan2(hAhead - hBehind, 1.6);
+                    targetRoll = turn * Math.min(speed / 18, 1) * 0.45;
+                }
+                const k = Math.min(1, 6 * dt);
+                pitch += (targetPitch - pitch) * k;
+                roll += (targetRoll - roll) * k;
+                tilt.rotation.x = pitch;
+                tilt.rotation.z = roll;
+
+                // Snow spray while carving or right after landing
+                if (landedTimer > 0) landedTimer -= dt;
+                headingDir(forward);
+                if (!jumping && speed > 3 && (Math.abs(turn) > 0 || landedTimer > 0)) {
+                    tmpA.set(px, groundY, pz).addScaledVector(forward, -0.7);
+                    emitSpray(tmpA, forward, landedTimer > 0 ? 8 : 2, landedTimer > 0 ? 1.4 : 0.8);
+                }
+
+                // Finish line
+                if (pz < FINISH_Z) {
+                    finished = true;
+                    vel.set(0, 0, 0);
+                    document.getElementById('overlay').style.display = 'block';
                 }
             }
-            
-            // Move forward in facing direction
-            const forward = new THREE.Vector3(0, 0, -1);
-            forward.applyAxisAngle(new THREE.Vector3(0, 1, 0), rotation);
-            player.position.add(forward.multiplyScalar(velocity * delta));
-            
-            // Slope height at player position (approximate)
-            const slopeHeight = -player.position.z * 0.3;
-            if (!isJumping) {
-                player.position.y = 2 + slopeHeight;
-            }
-            
-            // Keep player on slope horizontally
-            player.position.x = Math.max(-slopeWidth / 2 + 2, Math.min(slopeWidth / 2 - 2, player.position.x));
-            
-            // Camera follows behind player
-            const cameraOffset = new THREE.Vector3(0, 5, 10);
-            cameraOffset.applyAxisAngle(new THREE.Vector3(0, 1, 0), rotation);
-            camera.position.copy(player.position).add(cameraOffset);
-            camera.lookAt(player.position);
-            
+
+            updateSpray(dt);
+
+            // Camera: damped follow, never below ground
+            headingDir(forward);
+            const desiredCam = tmpA.copy(player.position).addScaledVector(forward, -6.5).add(tmpB.set(0, 3.4, 0));
+            desiredCam.y = Math.max(desiredCam.y, heightAt(desiredCam.x, desiredCam.z) + 1.2);
+            camPos.lerp(desiredCam, 1 - Math.exp(-4.5 * dt));
+            const desiredLook = tmpA.copy(player.position).addScaledVector(forward, 4).add(tmpB.set(0, 1.3, 0));
+            lookTarget.lerp(desiredLook, 1 - Math.exp(-6 * dt));
+            camera.position.copy(camPos);
+            camera.lookAt(lookTarget);
+
+            // Speed FOV kick
+            const targetFov = 72 + Math.min(vel.length(), MAX_SPEED) * 0.3;
+            camera.fov += (targetFov - camera.fov) * Math.min(1, 3 * dt);
+            camera.updateProjectionMatrix();
+
+            // Sun follows player for crisp shadows
+            sun.position.copy(player.position).add(sunOffset);
+            sun.target.position.copy(player.position);
+            sun.target.updateMatrixWorld();
+
             // HUD
-            document.getElementById('speed').textContent = Math.round(velocity * 3.6);
-            document.getElementById('height').textContent = Math.round(-player.position.z * 0.3);
-            
+            document.getElementById('speed').textContent = Math.round(vel.length() * 3.6);
+            document.getElementById('alt').textContent = Math.round(heightAt(0, 30) - heightAt(px, pz));
+
             renderer.render(scene, camera);
         }
-        
+
         animate();
     </script>
 </body>
