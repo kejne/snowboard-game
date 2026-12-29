@@ -42,24 +42,93 @@
             pointer-events: none;
         }
         #overlay small { font-size: 16px; }
+        #menu {
+            position: fixed;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(20, 40, 70, 0.55);
+            font-family: monospace;
+        }
+        .menu-box {
+            background: rgba(255, 255, 255, 0.95);
+            padding: 32px 40px;
+            border-radius: 12px;
+            text-align: center;
+            box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+        }
+        .menu-box h1 { color: #1d3557; font-size: 26px; margin-bottom: 6px; }
+        .menu-box p { color: #555; margin-bottom: 20px; }
+        .diff-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
+        .diff {
+            border: none;
+            border-radius: 8px;
+            padding: 14px 20px;
+            color: white;
+            font-family: monospace;
+            cursor: pointer;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            min-width: 150px;
+        }
+        .diff b { font-size: 18px; }
+        .diff span { font-size: 11px; opacity: 0.85; }
+        .diff:hover { filter: brightness(1.15); transform: scale(1.03); }
+        .diff.green { background: #2e8b57; }
+        .diff.blue { background: #2266cc; }
+        .diff.red { background: #cc2222; }
+        .diff.black { background: #222222; }
+        .menu-box small { color: #777; }
     </style>
 </head>
 <body>
-    <div id="hud">Speed: <span id="speed">0</span> km/h &nbsp;|&nbsp; Drop: <span id="alt">0</span>m</div>
-    <div id="controls">W: tuck &nbsp; S: snowplow brake &nbsp; A/D: carve &nbsp; Space: jump &nbsp; R: restart</div>
+    <div id="hud">Speed: <span id="speed">0</span> km/h &nbsp;|&nbsp; Drop: <span id="alt">0</span>m &nbsp;|&nbsp; <span id="diffLabel">Blue</span></div>
+    <div id="controls">A/D: carve &nbsp; S: snowplow brake &nbsp; Space: jump &nbsp; R: slope select</div>
     <div id="overlay"></div>
+    <div id="menu">
+        <div class="menu-box">
+            <h1>SNOWBOARD GAME</h1>
+            <p>Choose your slope</p>
+            <div class="diff-grid">
+                <button class="diff green" data-d="green"><b>Green</b><span>Gentle cruiser &middot; key 1</span></button>
+                <button class="diff blue" data-d="blue"><b>Blue</b><span>Cruising &middot; key 2</span></button>
+                <button class="diff red" data-d="red"><b>Red</b><span>Steep &middot; key 3</span></button>
+                <button class="diff black" data-d="black"><b>Black</b><span>Expert ice &middot; key 4</span></button>
+            </div>
+            <small>Press 1&ndash;4 or click a slope</small>
+        </div>
+    </div>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
     <script>
+        // ---------- Difficulty ----------
+        // Grade scales the slope; steepness varies along the run via a
+        // sinusoidal profile, so each slope has steep and flat sections.
+        const DIFFS = {
+            green: { grade: 0.16, friction: 0.22, label: 'Green' },
+            blue:  { grade: 0.30, friction: 0.17, label: 'Blue' },
+            red:   { grade: 0.42, friction: 0.13, label: 'Red' },
+            black: { grade: 0.60, friction: 0.10, label: 'Black' }
+        };
+        let currentDiff = 'blue';
+        let grade = DIFFS.blue.grade;
+        let friction = DIFFS.blue.friction;
+
         // ---------- Terrain ----------
         // Single source of truth for ground height. The mesh AND the physics
         // both sample this function, so the player can never float or sink.
+        // dh/dz = grade * (0.55 + 0.45*sin(0.03z)) -> inclination varies
+        // between 0.10*grade and 1.0*grade along the slope.
         const TERRAIN_W = 160;
         const TERRAIN_L = 600;
         const TERRAIN_Z_CENTER = -200; // spans z = +100 .. -500
         const FINISH_Z = -430;
+        const PISTE_HALF = 13;         // groomed corridor half-width
 
         function heightAt(x, z) {
-            return 0.24 * z
+            const base = grade * (0.55 * z + 15 * (1 - Math.cos(0.03 * z)));
+            return base
                 + 1.2 * Math.sin(x * 0.07) * Math.cos(z * 0.045)
                 + 0.6 * Math.sin(z * 0.09 + x * 0.04);
         }
@@ -98,82 +167,157 @@
         scene.add(sun);
         scene.add(sun.target);
 
-        // ---------- Terrain mesh ----------
+        function std(color) { return new THREE.MeshStandardMaterial({ color, roughness: 0.8 }); }
+
+        // ---------- Terrain mesh (piste corridor in vertex colors) ----------
         const terrainGeo = new THREE.PlaneGeometry(TERRAIN_W, TERRAIN_L, 100, 220);
         terrainGeo.rotateX(-Math.PI / 2);
         const tp = terrainGeo.attributes.position;
+        const colors = new Float32Array(tp.count * 3);
+        const pisteColor = new THREE.Color(0xffffff);
+        const offColor = new THREE.Color(0xd7e4f2);
+        const tmpColor = new THREE.Color();
         for (let i = 0; i < tp.count; i++) {
-            tp.setY(i, heightAt(tp.getX(i), tp.getZ(i) + TERRAIN_Z_CENTER));
+            const ax = Math.abs(tp.getX(i));
+            if (ax < PISTE_HALF) {
+                // Groomed corduroy: subtle stripes along the piste
+                const stripe = 0.96 + 0.04 * Math.sin(tp.getX(i) * 3.0);
+                tmpColor.copy(pisteColor).multiplyScalar(stripe);
+            } else {
+                const t = Math.min(1, (ax - PISTE_HALF) / 6);
+                tmpColor.copy(pisteColor).lerp(offColor, t);
+            }
+            colors[i * 3] = tmpColor.r;
+            colors[i * 3 + 1] = tmpColor.g;
+            colors[i * 3 + 2] = tmpColor.b;
         }
-        terrainGeo.computeVertexNormals();
+        terrainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
         const terrain = new THREE.Mesh(terrainGeo, new THREE.MeshStandardMaterial({
-            color: 0xf4f8ff, roughness: 0.95, metalness: 0
+            vertexColors: true, roughness: 0.95, metalness: 0
         }));
         terrain.position.z = TERRAIN_Z_CENTER;
         terrain.receiveShadow = true;
         scene.add(terrain);
 
-        // ---------- Scenery (with collision shapes) ----------
+        function rebuildTerrain() {
+            const pos = terrainGeo.attributes.position;
+            for (let i = 0; i < pos.count; i++) {
+                pos.setY(i, heightAt(pos.getX(i), pos.getZ(i) + TERRAIN_Z_CENTER));
+            }
+            pos.needsUpdate = true;
+            terrainGeo.computeVertexNormals();
+        }
+
+        // ---------- Scenery (instanced, dense forest outside the piste) ----------
         // Every obstacle: { x, z, r (collision radius), h (height you must
         // clear by jumping) }. Trees are unsurpassable, rocks can be jumped.
         const obstacles = [];
+        const treeData = [];
+        const rockData = [];
+        const poleData = [];
 
-        function std(color) { return new THREE.MeshStandardMaterial({ color, roughness: 0.8 }); }
-
-        function createTree(x, z, s) {
-            const g = new THREE.Group();
-            const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.35, 2, 7), std(0x6b4226));
-            trunk.position.y = 1;
-            trunk.castShadow = true;
-            g.add(trunk);
-            const leaves = new THREE.Mesh(new THREE.ConeGeometry(1.6, 4.5, 8), std(0x2d5a2d));
-            leaves.position.y = 4;
-            leaves.castShadow = true;
-            g.add(leaves);
-            g.position.set(x, heightAt(x, z), z);
-            g.scale.setScalar(s);
-            return g;
-        }
-
-        function createRock(x, z, s) {
-            const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(1, 0), std(0x8a8f98));
-            rock.position.set(x, heightAt(x, z) + 0.3 * s, z);
-            rock.scale.set(s, s * 0.7, s);
-            rock.rotation.set(Math.random(), Math.random(), Math.random());
-            rock.castShadow = true;
-            rock.receiveShadow = true;
-            return rock;
-        }
-
-        for (let i = 0; i < 80; i++) {
-            let x = (Math.random() - 0.5) * (TERRAIN_W - 12);
-            if (Math.abs(x) < 9) x += x < 0 ? -10 : 10; // keep the piste clear
+        for (let i = 0; i < 280; i++) {
+            const side = Math.random() < 0.5 ? -1 : 1;
+            const x = side * (PISTE_HALF + 2 + Math.random() * (TERRAIN_W / 2 - PISTE_HALF - 6));
             const z = 90 - Math.random() * 580;
             const s = 0.8 + Math.random() * 0.9;
-            scene.add(createTree(x, z, s));
+            treeData.push({ x, z, s });
             obstacles.push({ x, z, r: 0.6 * s, h: 100 });
         }
-        for (let i = 0; i < 25; i++) {
-            let x = (Math.random() - 0.5) * (TERRAIN_W - 12);
-            if (Math.abs(x) < 7) x += x < 0 ? -8 : 8;
+        // A few trees framing the piste edge
+        for (let i = 0; i < 20; i++) {
+            const side = Math.random() < 0.5 ? -1 : 1;
+            const x = side * (PISTE_HALF + 0.5 + Math.random() * 2);
             const z = 90 - Math.random() * 580;
-            const s = 0.5 + Math.random() * 1.2;
-            scene.add(createRock(x, z, s));
+            const s = 0.8 + Math.random() * 0.7;
+            treeData.push({ x, z, s });
+            obstacles.push({ x, z, r: 0.6 * s, h: 100 });
+        }
+        // Rocks near the piste edges and a few on it for slalom fun
+        for (let i = 0; i < 18; i++) {
+            const side = Math.random() < 0.5 ? -1 : 1;
+            const x = side * (7 + Math.random() * (PISTE_HALF + 6));
+            const z = 90 - Math.random() * 580;
+            const s = 0.5 + Math.random() * 0.9;
+            rockData.push({ x, z, s, rot: new THREE.Euler(Math.random() * 3, Math.random() * 3, Math.random() * 3) });
             obstacles.push({ x, z, r: 0.9 * s, h: 1.2 * s });
         }
+        // Orange edge poles mark the corridor
+        for (let z = 60; z > FINISH_Z; z -= 32) {
+            poleData.push({ x: -PISTE_HALF - 0.5, z });
+            poleData.push({ x: PISTE_HALF + 0.5, z });
+        }
+
+        const IDQ = new THREE.Quaternion();
+        const trunkGeo = new THREE.CylinderGeometry(0.25, 0.35, 2, 7);
+        trunkGeo.translate(0, 1, 0);
+        const leafGeo = new THREE.ConeGeometry(1.6, 4.5, 8);
+        leafGeo.translate(0, 4, 0);
+        const trunkMesh = new THREE.InstancedMesh(trunkGeo, std(0x6b4226), treeData.length);
+        const leafMesh = new THREE.InstancedMesh(leafGeo, std(0x2d5a2d), treeData.length);
+        trunkMesh.castShadow = true;
+        leafMesh.castShadow = true;
+        scene.add(trunkMesh);
+        scene.add(leafMesh);
+
+        const rockMesh = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0), std(0x8a8f98), rockData.length);
+        rockMesh.castShadow = true;
+        rockMesh.receiveShadow = true;
+        scene.add(rockMesh);
+
+        const poleGeo = new THREE.CylinderGeometry(0.06, 0.06, 1.4, 6);
+        poleGeo.translate(0, 0.7, 0);
+        const poleMesh = new THREE.InstancedMesh(poleGeo, std(0xff7722), poleData.length);
+        scene.add(poleMesh);
 
         // Finish gate (posts are solid too)
         const gateMat = std(0xd43a2f);
+        const gatePosts = [];
         for (const gx of [-7, 7]) {
             const post = new THREE.Mesh(new THREE.BoxGeometry(0.4, 5, 0.4), gateMat);
-            post.position.set(gx, heightAt(gx, FINISH_Z) + 2.5, FINISH_Z);
+            post.position.set(gx, 0, FINISH_Z);
             post.castShadow = true;
             scene.add(post);
+            gatePosts.push({ mesh: post, x: gx, z: FINISH_Z });
             obstacles.push({ x: gx, z: FINISH_Z, r: 0.5, h: 100 });
         }
         const banner = new THREE.Mesh(new THREE.BoxGeometry(14.4, 1, 0.2), std(0x222222));
-        banner.position.set(0, heightAt(0, FINISH_Z) + 5, FINISH_Z);
+        banner.position.set(0, 0, FINISH_Z);
         scene.add(banner);
+
+        // (Re)place all scenery vertically for the current slope grade
+        function updateSceneryY() {
+            const m = new THREE.Matrix4();
+            const q = new THREE.Quaternion();
+            const v = new THREE.Vector3();
+            const sc = new THREE.Vector3();
+            treeData.forEach((t, i) => {
+                v.set(t.x, heightAt(t.x, t.z), t.z);
+                sc.set(t.s, t.s, t.s);
+                m.compose(v, IDQ, sc);
+                trunkMesh.setMatrixAt(i, m);
+                leafMesh.setMatrixAt(i, m);
+            });
+            trunkMesh.instanceMatrix.needsUpdate = true;
+            leafMesh.instanceMatrix.needsUpdate = true;
+            rockData.forEach((r, i) => {
+                v.set(r.x, heightAt(r.x, r.z) + 0.3 * r.s, r.z);
+                q.setFromEuler(r.rot);
+                sc.set(r.s, r.s * 0.7, r.s);
+                m.compose(v, q, sc);
+                rockMesh.setMatrixAt(i, m);
+            });
+            rockMesh.instanceMatrix.needsUpdate = true;
+            poleData.forEach((p, i) => {
+                v.set(p.x, heightAt(p.x, p.z), p.z);
+                sc.set(1, 1, 1);
+                m.compose(v, IDQ, sc);
+                poleMesh.setMatrixAt(i, m);
+            });
+            poleMesh.instanceMatrix.needsUpdate = true;
+            gatePosts.forEach(g => { g.mesh.position.y = heightAt(g.x, g.z) + 2.5; });
+            banner.position.y = heightAt(0, FINISH_Z) + 5;
+        }
 
         // ---------- Character (sideways stance on board) ----------
         // Local space: board points along -Z, rider's chest faces +X.
@@ -189,7 +333,7 @@
         const V = (x, y, z) => new THREE.Vector3(x, y, z);
 
         const player = new THREE.Group();
-        const tilt = new THREE.Group(); // pitch / roll / brake-yaw live here
+        const tilt = new THREE.Group(); // pitch / roll / brake-yaw / crash live here
         player.add(tilt);
         scene.add(player);
 
@@ -331,6 +475,8 @@
         let jumping = false;
         let finished = false;
         let landedTimer = 0;
+        let menuOpen = true;
+        let menuTime = 0;
         // Snowplow brake
         let brakeAmount = 0;      // 0..1 smoothed
         let brakeDir = 1;
@@ -363,16 +509,42 @@
             crashPhase = 0; crashTime = 0;
             vel.set(0, 0, 0);
             tilt.rotation.set(0, 0, 0);
+            tilt.position.set(0, 0, 0);
             document.getElementById('overlay').style.display = 'none';
+            document.getElementById('diffLabel').textContent = DIFFS[currentDiff].label;
             headingDir(forward);
             camPos.copy(V(px, heightAt(px, pz), pz)).addScaledVector(forward, -6.5).add(V(0, 3.4, 0));
             lookTarget.set(px, heightAt(px, pz) + 1.3, pz);
         }
 
+        function selectDifficulty(name) {
+            currentDiff = name;
+            grade = DIFFS[name].grade;
+            friction = DIFFS[name].friction;
+            rebuildTerrain();
+            updateSceneryY();
+            reset();
+            menuOpen = false;
+            document.getElementById('menu').style.display = 'none';
+        }
+
+        function openMenu() {
+            reset();
+            menuOpen = true;
+            menuTime = 0;
+            document.getElementById('menu').style.display = 'flex';
+        }
+
+        document.querySelectorAll('.diff').forEach(btn => {
+            btn.addEventListener('click', () => selectDifficulty(btn.dataset.d));
+        });
+
         document.addEventListener('keydown', (e) => {
             if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
             keys[e.code] = true;
-            if (e.code === 'Space' && !jumping && !finished && crashPhase === 0) {
+            const diffKeys = { Digit1: 'green', Digit2: 'blue', Digit3: 'red', Digit4: 'black' };
+            if (diffKeys[e.code]) selectDifficulty(diffKeys[e.code]);
+            if (e.code === 'Space' && !jumping && !finished && crashPhase === 0 && !menuOpen) {
                 vy = 5.5;
                 jumping = true;
             }
@@ -381,7 +553,7 @@
                 if (keys['KeyA']) brakeDir = 1;
                 else if (keys['KeyD']) brakeDir = -1;
             }
-            if (e.code === 'KeyR') reset();
+            if (e.code === 'KeyR' && !menuOpen) openMenu();
         });
         document.addEventListener('keyup', (e) => { keys[e.code] = false; });
 
@@ -394,7 +566,6 @@
         // ---------- Camera (smoothed chase cam) ----------
         const camPos = new THREE.Vector3();
         const lookTarget = new THREE.Vector3();
-        reset();
 
         // ---------- Collision ----------
         function checkCollisions() {
@@ -409,6 +580,7 @@
                     headingDir(forward);
                     crashDir = (forward.x * dz - forward.z * dx) >= 0 ? 1 : -1;
                     vel.multiplyScalar(0.25);
+                    vy = 3.2; // hop on impact
                     crashPhase = 1;
                     crashTime = 0;
                     return;
@@ -417,6 +589,8 @@
         }
 
         // ---------- Crash animation ----------
+        // Tumble rotates around the hips (not the feet at ground level) via
+        // pivot compensation, while hop/bounce physics keeps the body up.
         function updateCrash(dt) {
             crashTime += dt;
             // Slide to a stop
@@ -427,16 +601,23 @@
             px = Math.max(-halfW, Math.min(halfW, px));
             pz = Math.min(95, pz);
 
-            // Bouncing slides
-            const groundY = heightAt(px, pz);
-            const bounce = Math.abs(Math.sin(crashTime * 9)) * 0.35 * Math.exp(-crashTime * 1.5);
-            player.position.set(px, groundY + bounce, pz);
-            player.rotation.y += dt * 4 * crashDir;
+            // Hop and damped bounces
+            vy -= G * dt;
+            yOff += vy * dt;
+            if (yOff <= 0) {
+                yOff = 0;
+                vy = vy < -1.2 ? -vy * 0.35 : 0;
+            }
+            player.position.set(px, heightAt(px, pz) + yOff, pz);
+            player.rotation.y += dt * 3 * crashDir;
 
-            // Somersault + wobble
-            tilt.rotation.x = pitch + crashTime * 8;
-            tilt.rotation.y += (0 - tilt.rotation.y) * Math.min(1, 6 * dt);
-            tilt.rotation.z = Math.sin(crashTime * 7) * 0.5;
+            // Somersault around hip height + wobble
+            const theta = crashTime * 6;
+            const h = 1.0;
+            tilt.rotation.x = theta;
+            tilt.position.set(0, h * (1 - Math.cos(theta)), -h * Math.sin(theta));
+            tilt.rotation.z = Math.sin(crashTime * 7) * 0.35;
+            tilt.rotation.y *= Math.exp(-6 * dt);
 
             // Snow spray on impact
             if (crashTime < 0.8) {
@@ -444,12 +625,17 @@
                 emitSpray(player.position, forward, 3, 1.3);
             }
 
-            if (crashTime > 1.4) {
+            if (crashTime > 1.6) {
                 crashPhase = 2;
                 finished = true;
-                showOverlay('WIPEOUT!<br><small>Press R to restart</small>');
+                showOverlay('WIPEOUT!<br><small>Press R for slope select</small>');
             }
         }
+
+        // ---------- Init world ----------
+        rebuildTerrain();
+        updateSceneryY();
+        reset();
 
         // ---------- Main loop ----------
         const clock = new THREE.Clock();
@@ -457,6 +643,21 @@
         function animate() {
             requestAnimationFrame(animate);
             const dt = Math.min(clock.getDelta(), 0.05);
+
+            if (menuOpen) {
+                // Slow orbit around the rider as menu backdrop
+                menuTime += dt;
+                const c = player.position;
+                camera.position.set(
+                    c.x + Math.sin(menuTime * 0.3) * 9,
+                    c.y + 4.5,
+                    c.z + Math.cos(menuTime * 0.3) * 9
+                );
+                camera.lookAt(c.x, c.y + 1.2, c.z);
+                updateSpray(dt);
+                renderer.render(scene, camera);
+                return;
+            }
 
             const turn = (keys['KeyA'] ? 1 : 0) - (keys['KeyD'] ? 1 : 0);
             const speed = vel.length();
@@ -471,15 +672,16 @@
                 brakeAmount += ((braking ? 1 : 0) - brakeAmount) * Math.min(1, 8 * dt);
 
                 if (!jumping) {
-                    // Gravity projected onto the slope -> downhill acceleration
+                    // Gravity projected onto the slope -> downhill acceleration.
+                    // Steepness comes from the terrain profile, not from W.
                     tmpA.set(0, -G, 0);
                     tmpA.addScaledVector(normal, -tmpA.dot(normal));
                     vel.addScaledVector(tmpA, dt);
                     // Keep velocity on the surface
                     vel.addScaledVector(normal, -vel.dot(normal));
 
-                    // Friction: tuck (W) = fast, snowplow (S) = strong decel
-                    let mu = keys['KeyW'] ? 0.07 : 0.16;
+                    // Friction: difficulty dependent; snowplow = strong decel
+                    let mu = friction;
                     if (keys['KeyS']) mu = 0.5 + brakeAmount * 1.1;
                     vel.multiplyScalar(Math.exp(-mu * dt));
 
@@ -569,7 +771,7 @@
                 } else if (pz < FINISH_Z) {
                     finished = true;
                     vel.set(0, 0, 0);
-                    showOverlay('FINISH!<br><small>Press R to ride again</small>');
+                    showOverlay('FINISH!<br><small>Press R for slope select</small>');
                 }
             }
 
